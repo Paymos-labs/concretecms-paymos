@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schema xmlns="http://www.concrete5.org/doctrine-xml/0.5"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.concrete5.org/doctrine-xml/0.5 https://concretecms.github.io/doctrine-xml/doctrine-xml-0.5.xsd">
+    <table name="btPaymosPaymentButton">
+        <field name="bID" type="integer">
+            <unsigned/>
+            <key/>
+            <notnull/>
+        </field>
+        <field name="amount" type="string" size="40">
+            <default value=""/>
+            <notnull/>
+        </field>
+        <field name="currency" type="string" size="10">
+            <default value="USD"/>
+            <notnull/>
+        </field>
+        <field name="network" type="string" size="20">
+            <default value=""/>
+            <notnull/>
+        </field>
+        <field name="description" type="string" size="200">
+            <default value=""/>
+            <notnull/>
+        </field>
+        <field name="orderIdPrefix" type="string" size="64">
+            <default value="concrete-"/>
+            <notnull/>
+        </field>
+        <field name="buttonLabel" type="string" size="120">
+            <default value="Pay with Paymos"/>
+            <notnull/>
+        </field>
+        <field name="buttonClass" type="string" size="120">
+            <default value="btn btn-primary paymos-pay-btn"/>
+            <notnull/>
+        </field>
+    </table>
+</schema>

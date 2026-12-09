@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php-version: ['8.1', '8.2', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: curl, json, mbstring, dom, libxml, zip
+      - name: Lint all PHP files
+        run: |
+          find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l
+      - name: Validate Doctrine db.xml & XSD field element sequence
+        run: |
+          php -r '
+            libxml_use_internal_errors(true);
+            $dom = new DOMDocument();
+            if (!$dom->load("blocks/paymos_payment_button/db.xml")) {
+                fwrite(STDERR, "Invalid db.xml\n");
+                exit(1);
+            }
+            if ($dom->documentElement->namespaceURI !== "http://www.concrete5.org/doctrine-xml/0.5") {
+                fwrite(STDERR, "Unexpected db.xml namespace\n");
+                exit(1);
+            }
+            $order = ["unsigned" => 0, "autoincrement" => 1, "key" => 2, "default" => 3, "notnull" => 4, "fixed" => 5, "opt" => 6];
+            $xp = new DOMXPath($dom);
+            $xp->registerNamespace("d", "http://www.concrete5.org/doctrine-xml/0.5");
+            foreach ($xp->query("//d:field") as $field) {
+                $lastRank = -1;
+                foreach ($field->childNodes as $child) {
+                    if ($child->nodeType !== XML_ELEMENT_NODE) { continue; }
+                    $name = $child->localName;
+                    if (!array_key_exists($name, $order)) {
+                        fwrite(STDERR, "Unknown field child element: {$name}\n");
+                        exit(1);
+                    }
+                    if ($order[$name] <= $lastRank) {
+                        fwrite(STDERR, "Out-of-order field child <{$name}/> in field " . $field->getAttribute("name") . "\n");
+                        exit(1);
+                    }
+                    $lastRank = $order[$name];
+                }
+            }
+            echo "db.xml valid and strict doctrine-xml-0.5 sequence verified\n";
+          '
+      - name: Run unit and integration test suite
+        run: php tests/run.php
+      - name: Verify PRB ZIP packaging (relative and absolute output paths)
+        run: |
+          TMP_OUT_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_OUT_DIR}"' EXIT
+          SCRIPT_ABS="$(pwd)/scripts/build-zip.sh"
+          (cd "${TMP_OUT_DIR}" && bash "${SCRIPT_ABS}" paymos_payments_rel.zip)
+          bash "${SCRIPT_ABS}" "${TMP_OUT_DIR}/paymos_payments_abs.zip"
+          for ZIP_FILE in "${TMP_OUT_DIR}/paymos_payments_rel.zip" "${TMP_OUT_DIR}/paymos_payments_abs.zip"; do
+            php -r '
+              $zip = new ZipArchive();
+              if ($zip->open($argv[1]) !== true) {
+                  fwrite(STDERR, "Failed to open ZIP: {$argv[1]}\n");
+                  exit(1);
+              }
+              $names = [];
+              for ($i = 0; $i < $zip->numFiles; $i++) {
+                  $names[] = $zip->getNameIndex($i);
+              }
+              $zip->close();
+              foreach ([
+                  "paymos_payments/controller.php",
+                  "paymos_payments/icon.png",
+                  "paymos_payments/LICENSE.TXT",
+                  "paymos_payments/blocks/paymos_payment_button/controller.php",
+                  "paymos_payments/blocks/paymos_payment_button/db.xml",
+                  "paymos_payments/blocks/paymos_payment_button/icon.png",
+                  "paymos_payments/src/Paymos/PaymosClient.php",
+                  "paymos_payments/controllers/single_page/dashboard/system/paymos/settings.php",
+                  "paymos_payments/single_pages/dashboard/system/paymos/settings.php",
+              ] as $required) {
+                  if (!in_array($required, $names, true)) {
+                      fwrite(STDERR, "Missing in ZIP ({$argv[1]}): {$required}\n");
+                      exit(1);
+                  }
+              }
+              foreach ($names as $entry) {
+                  if (preg_match("#^paymos_payments/(tests|\.github|scripts)/#", $entry)) {
+                      fwrite(STDERR, "Unexpected dev file in ZIP ({$argv[1]}): {$entry}\n");
+                      exit(1);
+                  }
+              }
+              echo "PRB ZIP verified ({$argv[1]}: " . count($names) . " files)\n";
+            ' "${ZIP_FILE}"
+          done
