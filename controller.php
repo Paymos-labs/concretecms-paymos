@@ -27,7 +27,7 @@ class Controller extends Package
 
     protected $pkgHandle = 'paymos_payments';
     protected $appVersionRequired = '9.0.0';
-    protected $pkgVersion = '1.0.1';
+    protected $pkgVersion = '1.0.2';
     protected $pkgAutoloaderMapCoreExtensions = true;
 
     /** @var array<string, string> */
@@ -72,16 +72,6 @@ class Controller extends Package
             }
             if (method_exists($config, 'clear')) {
                 $config->clear('paymos_payments');
-            }
-        }
-
-        if (defined('DIR_CONFIG_SITE')) {
-            $overrideFile = rtrim((string) DIR_CONFIG_SITE, '/\\') . '/generated_overrides/paymos_payments.php';
-            if (is_file($overrideFile)) {
-                if (function_exists('opcache_invalidate')) {
-                    @opcache_invalidate($overrideFile, true);
-                }
-                @unlink($overrideFile);
             }
         }
 

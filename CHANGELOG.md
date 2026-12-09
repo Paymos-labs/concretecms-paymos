@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2 - 2026-12-09
+
+### Fixed
+- Removed direct `unlink()` filesystem call from `Controller::uninstall()` for Concrete CMS Marketplace PRB linter compliance, relying exclusively on Concrete CMS's Config repository API (`save($key, null)` + `clear()`).
+- Bumped package version and `User-Agent` to `paymos-concretecms/1.0.2`.
+
 ## 1.0.1 - 2026-12-09
 
 ### Changed

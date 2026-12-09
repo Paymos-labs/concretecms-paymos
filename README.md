@@ -110,7 +110,7 @@ php tests/run.php
 - [Paymos Server SDKs](https://paymos.io/docs/server-sdks)
 - [Paymos Pricing](https://paymos.io/pricing)
 - [Source Repository](https://github.com/Paymos-labs/concretecms-paymos)
-- Current Package Version: `1.0.1`
+- Current Package Version: `1.0.2`
 - Support: `support@paymos.io`
 
 ## License

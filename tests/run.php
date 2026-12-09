@@ -429,13 +429,13 @@ foreach ($captured['h'] as $hdrLine) {
     if (str_starts_with($hdrLine, 'X-Request-Timestamp: ')) {
         $hasTs = true;
     }
-    if ($hdrLine === 'User-Agent: paymos-concretecms/1.0.1') {
+    if ($hdrLine === 'User-Agent: paymos-concretecms/1.0.2') {
         $hasUa = true;
     }
 }
 assertTrue($hasAuth, 'createInvoice sends canonical HMAC-SHA256 Authorization header');
 assertTrue($hasTs, 'createInvoice sends X-Request-Timestamp header');
-assertTrue($hasUa, 'createInvoice sends User-Agent paymos-concretecms/1.0.1');
+assertTrue($hasUa, 'createInvoice sends User-Agent paymos-concretecms/1.0.2');
 
 $sentJson = json_decode((string) $captured['b'], true);
 assertTrue(
@@ -1453,7 +1453,7 @@ $pkgCtrl = new PackageController($pkgApp);
 assertTrue(
     $pkgCtrl->getPackageHandle() === 'paymos_payments'
     && $pkgCtrl->getApplicationVersionRequired() === '9.0.0'
-    && $pkgCtrl->getPackageVersion() === '1.0.1'
+    && $pkgCtrl->getPackageVersion() === '1.0.2'
     && $pkgCtrl->getPackageAutoloaderRegistries() === ['src/Paymos' => '\Paymos\ConcreteCms']
     && $pkgCtrl->getPackageName() === 'Paymos Crypto Payments'
     && str_contains($pkgCtrl->getPackageDescription(), 'XAUT')
@@ -1491,45 +1491,53 @@ assertTrue(
     'Package::on_start registers /paymos/checkout and /paymos/webhook via $router->all()'
 );
 
-// Round-3 Blocker #1: uninstall() persists null deletion via save(), flushes clear(), and deletes generated_overrides/paymos_payments.php
-$tmpConfigSite = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'paymos_cfg_' . bin2hex(random_bytes(6));
-$tmpOverridesDir = $tmpConfigSite . DIRECTORY_SEPARATOR . 'generated_overrides';
-$tmpOverrideFile = $tmpOverridesDir . DIRECTORY_SEPARATOR . 'paymos_payments.php';
-mkdir($tmpOverridesDir, 0777, true);
-file_put_contents($tmpOverrideFile, "<?php return ['api_secret' => 'sk_live_keep'];\n");
-if (!defined('DIR_CONFIG_SITE')) {
-    define('DIR_CONFIG_SITE', $tmpConfigSite);
-}
+// uninstall() persists null deletion via Concrete's Config repository save() and flushes clear() without raw filesystem calls
+$pkgCtrl->uninstall();
+$reloadedCfg = $pkgCfg->reload();
+assertTrue(
+    $pkgCtrl->parentUninstalled === true
+    && $pkgCfg->items === []
+    && $reloadedCfg->get('paymos_payments.api_key') === null
+    && $reloadedCfg->get('paymos_payments.api_secret') === null
+    && $reloadedCfg->get('paymos_payments.project_id') === null
+    && $reloadedCfg->get('paymos_payments.webhook_secret') === null
+    && $reloadedCfg->get('paymos_payments.default_currency') === null
+    && $reloadedCfg->get('paymos_payments.timeout_seconds') === null,
+    'Package::uninstall persists null for all 6 paymos_payments.* keys across config reload and clears in-memory cache via Config API'
+);
 
-try {
-    $pkgCtrl->uninstall();
-    $reloadedCfg = $pkgCfg->reload();
-    assertTrue(
-        $pkgCtrl->parentUninstalled === true
-        && $pkgCfg->items === []
-        && $reloadedCfg->get('paymos_payments.api_key') === null
-        && $reloadedCfg->get('paymos_payments.api_secret') === null
-        && $reloadedCfg->get('paymos_payments.project_id') === null
-        && $reloadedCfg->get('paymos_payments.webhook_secret') === null
-        && $reloadedCfg->get('paymos_payments.default_currency') === null
-        && $reloadedCfg->get('paymos_payments.timeout_seconds') === null,
-        'Package::uninstall persists null for all 6 paymos_payments.* keys across config reload and clears in-memory cache'
-    );
-    assertTrue(
-        !is_file($tmpOverrideFile),
-        'Package::uninstall removes DIR_CONFIG_SITE/generated_overrides/paymos_payments.php override file'
-    );
-} finally {
-    if (is_file($tmpOverrideFile)) {
-        @unlink($tmpOverrideFile);
+// PRB linter guard: zero direct filesystem access calls in shipped package PHP files
+$shippedRoots = [
+    __DIR__ . '/../controller.php',
+    __DIR__ . '/../src',
+    __DIR__ . '/../blocks',
+    __DIR__ . '/../controllers',
+    __DIR__ . '/../single_pages',
+];
+$forbiddenFsHits = [];
+foreach ($shippedRoots as $rootPath) {
+    if (is_file($rootPath)) {
+        $phpFiles = [$rootPath];
+    } else {
+        $phpFiles = [];
+        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($rootPath));
+        foreach ($it as $fileInfo) {
+            if ($fileInfo instanceof SplFileInfo && $fileInfo->isFile() && $fileInfo->getExtension() === 'php') {
+                $phpFiles[] = $fileInfo->getPathname();
+            }
+        }
     }
-    if (is_dir($tmpOverridesDir)) {
-        @rmdir($tmpOverridesDir);
-    }
-    if (is_dir($tmpConfigSite)) {
-        @rmdir($tmpConfigSite);
+    foreach ($phpFiles as $phpFile) {
+        $code = (string) file_get_contents($phpFile);
+        if (preg_match('/\b(unlink|fopen|fwrite|file_put_contents|file_get_contents|mkdir|rmdir|rename|chmod|chown)\s*\(/i', $code, $m) === 1) {
+            $forbiddenFsHits[] = basename($phpFile) . ':' . $m[1];
+        }
     }
 }
+assertTrue(
+    $forbiddenFsHits === [],
+    'Shipped Concrete CMS package PHP files contain zero direct filesystem calls (PRB linter compliant)'
+);
 
 // ---------------------------------------------------------------------------
 // 13. Doctrine db.xml strict XSD sequence order (Audit #4) & PRB asset checks
