@@ -27,7 +27,7 @@ class Controller extends Package
 
     protected $pkgHandle = 'paymos_payments';
     protected $appVersionRequired = '9.0.0';
-    protected $pkgVersion = '1.0.0';
+    protected $pkgVersion = '1.0.1';
     protected $pkgAutoloaderMapCoreExtensions = true;
 
     /** @var array<string, string> */

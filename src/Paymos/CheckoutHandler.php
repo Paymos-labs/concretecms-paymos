@@ -13,7 +13,8 @@ use Throwable;
  *
  * Enforces POST-only (405 + Allow: POST), Concrete CSRF token validation (403),
  * constant-time HMAC-SHA256 button parameter verification (403 before API call),
- * canonical amount/currency/network validation (400), and HTTPS-only redirects (502 on invalid URL).
+ * canonical amount/currency/network validation (400), HTTPS-only redirects
+ * (502 on invalid URL), and RFC 9457 ProblemDetails error responses.
  */
 final class CheckoutHandler
 {
@@ -49,23 +50,23 @@ final class CheckoutHandler
 
     /**
      * @param array<string, mixed> $postParams
-     * @return array{type:'redirect', status:int, location:string, headers:array<string, string>}|array{type:'json', status:int, body:array<string, mixed>, headers:array<string, string>}
+     * @return array{type:'redirect', status:int, location:string, headers:array<string, string>}|array{type:'json', status:int, body:array{type:string, title:string, status:int, detail:string, code:string}, headers:array<string, string>}
      */
     public function handle(string $method, array $postParams): array
     {
         if (strtoupper($method) !== 'POST') {
-            return $this->jsonError(405, 'Method not allowed', ['Allow' => 'POST']);
+            return $this->problemResponse(405, 'method_not_allowed', 'Method not allowed.', ['Allow' => 'POST']);
         }
 
         $csrfToken = $postParams['ccm_token'] ?? null;
         if (!is_string($csrfToken) || trim($csrfToken) === '' || !($this->csrfValidator)(self::CSRF_ACTION, $csrfToken)) {
-            return $this->jsonError(403, 'Invalid security token');
+            return $this->problemResponse(403, 'invalid_csrf_token', 'Invalid security token.');
         }
 
         foreach (['amount', 'currency', 'network', 'description', 'order_id', 'paymos_sig'] as $fieldKey) {
             if (array_key_exists($fieldKey, $postParams) && !is_string($postParams[$fieldKey])) {
                 $this->log('warning', "Paymos checkout rejected: non-string POST parameter '{$fieldKey}'.");
-                return $this->jsonError(403, 'Invalid checkout signature');
+                return $this->problemResponse(403, 'invalid_signature', 'Invalid checkout signature.');
             }
         }
 
@@ -86,17 +87,17 @@ final class CheckoutHandler
 
         if ($this->apiSecret === '' || !CheckoutSigner::verify($signedFields, $postedSignature, $this->apiSecret)) {
             $this->log('warning', 'Paymos checkout rejected: missing or invalid HMAC signature.');
-            return $this->jsonError(403, 'Invalid checkout signature');
+            return $this->problemResponse(403, 'invalid_signature', 'Invalid checkout signature.');
         }
 
         $amount = trim($postedAmount);
         if (!PaymosClient::isValidAmount($amount)) {
-            return $this->jsonError(400, 'Invalid payment amount');
+            return $this->problemResponse(400, 'invalid_amount', 'Invalid payment amount.');
         }
 
         $currency = strtoupper(trim($postedCurrency));
         if (!PaymosClient::isSupportedCurrency($currency)) {
-            return $this->jsonError(400, 'Unsupported currency');
+            return $this->problemResponse(400, 'unsupported_currency', 'Unsupported currency.');
         }
 
         $description = CheckoutSigner::truncateUtf8(CheckoutSigner::stripLineBreaks($postedDescription), CheckoutSigner::MAX_DESCRIPTION_LENGTH);
@@ -114,7 +115,7 @@ final class CheckoutHandler
         if (PaymosClient::isCryptoCurrency($currency) && trim($postedNetwork) !== '') {
             $cleanNetwork = strtoupper(trim($postedNetwork));
             if (!PaymosClient::isSupportedNetwork($cleanNetwork)) {
-                return $this->jsonError(400, 'Unsupported network');
+                return $this->problemResponse(400, 'unsupported_network', 'Unsupported network.');
             }
             $invoiceParams['network'] = $cleanNetwork;
         }
@@ -133,7 +134,7 @@ final class CheckoutHandler
             $paymentUrlRaw = $invoice['payment_url'] ?? $invoice['paymentUrl'] ?? '';
             if (!is_string($paymentUrlRaw) || !PaymosClient::isValidHttpsUrl($paymentUrlRaw)) {
                 $this->log('error', 'Paymos checkout rejected invalid payment_url from API.');
-                return $this->jsonError(502, 'Invalid payment URL received');
+                return $this->problemResponse(502, 'invalid_payment_url', 'Invalid payment URL received.');
             }
 
             return [
@@ -146,25 +147,22 @@ final class CheckoutHandler
                 ],
             ];
         } catch (Throwable $e) {
-            $this->log('error', 'Paymos checkout error: ' . $e->getMessage());
-            return $this->jsonError(400, 'Could not create Paymos invoice');
+            $this->log('error', 'Paymos checkout error: ' . ProblemDetails::redactForLog($e->getMessage(), [$this->apiSecret]));
+            return $this->problemResponse(400, 'invoice_creation_failed', 'Could not create Paymos invoice.');
         }
     }
 
     /**
      * @param array<string, string> $extraHeaders
-     * @return array{type:'json', status:int, body:array{error:string}, headers:array<string, string>}
+     * @return array{type:'json', status:int, body:array{type:string, title:string, status:int, detail:string, code:string}, headers:array<string, string>}
      */
-    private function jsonError(int $status, string $message, array $extraHeaders = []): array
+    private function problemResponse(int $status, string $code, string $detail, array $extraHeaders = []): array
     {
         return [
             'type' => 'json',
             'status' => $status,
-            'body' => ['error' => $message],
-            'headers' => array_merge([
-                'X-Content-Type-Options' => 'nosniff',
-                'Cache-Control' => 'no-store',
-            ], $extraHeaders),
+            'body' => ProblemDetails::body($status, $code, $detail),
+            'headers' => ProblemDetails::headers($extraHeaders),
         ];
     }
 

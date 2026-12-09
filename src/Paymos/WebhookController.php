@@ -25,26 +25,19 @@ class WebhookController extends Controller
 
         $method = $this->request->getMethod();
         if (strtoupper($method) !== 'POST') {
-            return new JsonResponse(
-                ['error' => 'Method not allowed'],
+            return $this->buildJsonResponse(
+                ProblemDetails::body(405, 'method_not_allowed', 'Method not allowed.'),
                 405,
-                [
-                    'Allow' => 'POST',
-                    'X-Content-Type-Options' => 'nosniff',
-                    'Cache-Control' => 'no-store',
-                ]
+                ProblemDetails::headers(['Allow' => 'POST'])
             );
         }
 
         $contentLength = $this->request->headers->get('Content-Length');
         if (is_string($contentLength) && ctype_digit(trim($contentLength)) && (int) trim($contentLength) > WebhookHandler::MAX_BODY_BYTES) {
-            return new JsonResponse(
-                ['error' => 'Payload too large'],
+            return $this->buildJsonResponse(
+                ProblemDetails::body(413, 'payload_too_large', 'Payload too large.'),
                 413,
-                [
-                    'X-Content-Type-Options' => 'nosniff',
-                    'Cache-Control' => 'no-store',
-                ]
+                ProblemDetails::headers()
             );
         }
 
@@ -63,7 +56,23 @@ class WebhookController extends Controller
 
         $result = $handler->handle($method, $rawBody, $signatureHeader);
 
-        return new JsonResponse($result['body'], $result['status'], $result['headers']);
+        return $this->buildJsonResponse($result['body'], $result['status'], $result['headers']);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @param array<string, string> $headers
+     */
+    private function buildJsonResponse(array $body, int $status, array $headers): JsonResponse
+    {
+        $response = new JsonResponse($body, $status, $headers);
+        if (method_exists($response, 'getEncodingOptions') && method_exists($response, 'setEncodingOptions')) {
+            $response->setEncodingOptions($response->getEncodingOptions() | JSON_UNESCAPED_SLASHES);
+        }
+        if (isset($headers['Content-Type']) && method_exists($response->headers, 'set')) {
+            $response->headers->set('Content-Type', $headers['Content-Type']);
+        }
+        return $response;
     }
 
     /**

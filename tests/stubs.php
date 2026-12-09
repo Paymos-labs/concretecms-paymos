@@ -130,10 +130,20 @@ namespace Symfony\Component\HttpFoundation {
             }
         }
 
+        public function has(string $key): bool
+        {
+            return array_key_exists(strtolower($key), $this->headers);
+        }
+
         public function get(string $key, ?string $default = null): ?string
         {
             $lk = strtolower($key);
             return array_key_exists($lk, $this->headers) ? $this->headers[$lk] : $default;
+        }
+
+        public function set(string $key, string $value): void
+        {
+            $this->headers[strtolower($key)] = $value;
         }
 
         /**
@@ -239,8 +249,12 @@ namespace Symfony\Component\HttpFoundation {
 
     class JsonResponse extends Response
     {
+        public const DEFAULT_ENCODING_OPTIONS = 15;
+
         /** @var mixed */
         public $data;
+
+        private int $encodingOptions = self::DEFAULT_ENCODING_OPTIONS;
 
         /**
          * @param mixed $data
@@ -249,8 +263,26 @@ namespace Symfony\Component\HttpFoundation {
         public function __construct($data = null, int $status = 200, array $headers = [])
         {
             $this->data = $data;
-            $headers['Content-Type'] = 'application/json';
-            parent::__construct((string) json_encode($data, JSON_UNESCAPED_SLASHES), $status, $headers);
+            parent::__construct('', $status, $headers);
+            if (!$this->headers->has('Content-Type') || $this->headers->get('Content-Type') === 'text/javascript') {
+                $this->headers->set('Content-Type', 'application/json');
+            }
+            $this->content = (string) json_encode($data, $this->encodingOptions);
+        }
+
+        public function getEncodingOptions(): int
+        {
+            return $this->encodingOptions;
+        }
+
+        public function setEncodingOptions(int $encodingOptions): self
+        {
+            $this->encodingOptions = $encodingOptions;
+            $this->content = (string) json_encode($this->data, $this->encodingOptions);
+            if (!$this->headers->has('Content-Type') || $this->headers->get('Content-Type') === 'text/javascript') {
+                $this->headers->set('Content-Type', 'application/json');
+            }
+            return $this;
         }
     }
 

@@ -43,7 +43,23 @@ class CheckoutController extends Controller
             return new RedirectResponse($result['location'], $result['status'], $result['headers']);
         }
 
-        return new JsonResponse($result['body'], $result['status'], $result['headers']);
+        return $this->buildJsonResponse($result['body'], $result['status'], $result['headers']);
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @param array<string, string> $headers
+     */
+    private function buildJsonResponse(array $body, int $status, array $headers): JsonResponse
+    {
+        $response = new JsonResponse($body, $status, $headers);
+        if (method_exists($response, 'getEncodingOptions') && method_exists($response, 'setEncodingOptions')) {
+            $response->setEncodingOptions($response->getEncodingOptions() | JSON_UNESCAPED_SLASHES);
+        }
+        if (isset($headers['Content-Type']) && method_exists($response->headers, 'set')) {
+            $response->headers->set('Content-Type', $headers['Content-Type']);
+        }
+        return $response;
     }
 
     protected function buildClient(string $apiKey, string $apiSecret, string $projectId, int $timeoutSeconds): PaymosClient

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/stubs.php';
 require_once __DIR__ . '/../src/Paymos/PaymosClient.php';
+require_once __DIR__ . '/../src/Paymos/ProblemDetails.php';
 require_once __DIR__ . '/../src/Paymos/WebhookVerifier.php';
 require_once __DIR__ . '/../src/Paymos/CheckoutSigner.php';
 require_once __DIR__ . '/../src/Paymos/CheckoutHandler.php';
@@ -28,6 +29,7 @@ use Paymos\ConcreteCms\CheckoutController;
 use Paymos\ConcreteCms\CheckoutHandler;
 use Paymos\ConcreteCms\CheckoutSigner;
 use Paymos\ConcreteCms\PaymosClient;
+use Paymos\ConcreteCms\ProblemDetails;
 use Paymos\ConcreteCms\WebhookController;
 use Paymos\ConcreteCms\WebhookHandler;
 use Paymos\ConcreteCms\WebhookVerifier;
@@ -68,6 +70,88 @@ function assertThrows(callable $fn, string $expectedSubstr, string $name): void
             echo "FAIL: {$name} (got: {$e->getMessage()})\n";
         }
     }
+}
+
+/**
+ * @param array<string, mixed> $result
+ * @param array<string, string> $extraHeaders
+ */
+function assertProblemArray(
+    array $result,
+    int $status,
+    string $title,
+    string $code,
+    string $name,
+    ?string $expectedDetail = null,
+    array $extraHeaders = []
+): void {
+    $headers = is_array($result['headers'] ?? null) ? $result['headers'] : [];
+    $body = is_array($result['body'] ?? null) ? $result['body'] : [];
+    $extraOk = true;
+    foreach ($extraHeaders as $k => $v) {
+        if (($headers[$k] ?? null) !== $v) {
+            $extraOk = false;
+        }
+    }
+    $ok = ($result['status'] ?? null) === $status
+        && ($headers['Content-Type'] ?? null) === 'application/problem+json; charset=utf-8'
+        && ($headers['X-Content-Type-Options'] ?? null) === 'nosniff'
+        && ($headers['Cache-Control'] ?? null) === 'no-store'
+        && $extraOk
+        && !array_key_exists('error', $body)
+        && array_keys($body) === ['type', 'title', 'status', 'detail', 'code']
+        && ($body['type'] ?? null) === 'https://paymos.io/docs/errors/codes#' . $code
+        && ($body['title'] ?? null) === $title
+        && ($body['status'] ?? null) === $status
+        && is_string($body['detail'] ?? null)
+        && $body['detail'] !== ''
+        && ($expectedDetail === null || $body['detail'] === $expectedDetail)
+        && ($body['code'] ?? null) === $code;
+    assertTrue($ok, $name);
+}
+
+/**
+ * @param array<string, string> $extraHeaders
+ */
+function assertProblemJsonResponse(
+    object $resp,
+    int $status,
+    string $title,
+    string $code,
+    string $name,
+    ?string $expectedDetail = null,
+    array $extraHeaders = []
+): void {
+    if (!$resp instanceof JsonResponse) {
+        assertTrue(false, $name . ' (not JsonResponse)');
+        return;
+    }
+    $raw = $resp->getContent();
+    $decoded = json_decode($raw, true);
+    $body = is_array($decoded) ? $decoded : [];
+    $extraOk = true;
+    foreach ($extraHeaders as $k => $v) {
+        if ($resp->headers->get($k) !== $v) {
+            $extraOk = false;
+        }
+    }
+    $expectedType = 'https://paymos.io/docs/errors/codes#' . $code;
+    $ok = $resp->getStatusCode() === $status
+        && $resp->headers->get('Content-Type') === 'application/problem+json; charset=utf-8'
+        && $resp->headers->get('X-Content-Type-Options') === 'nosniff'
+        && $resp->headers->get('Cache-Control') === 'no-store'
+        && $extraOk
+        && str_contains($raw, '"type":"' . $expectedType . '"')
+        && !array_key_exists('error', $body)
+        && array_keys($body) === ['type', 'title', 'status', 'detail', 'code']
+        && ($body['type'] ?? null) === $expectedType
+        && ($body['title'] ?? null) === $title
+        && ($body['status'] ?? null) === $status
+        && is_string($body['detail'] ?? null)
+        && $body['detail'] !== ''
+        && ($expectedDetail === null || $body['detail'] === $expectedDetail)
+        && ($body['code'] ?? null) === $code;
+    assertTrue($ok, $name);
 }
 
 // ---------------------------------------------------------------------------
@@ -345,13 +429,13 @@ foreach ($captured['h'] as $hdrLine) {
     if (str_starts_with($hdrLine, 'X-Request-Timestamp: ')) {
         $hasTs = true;
     }
-    if ($hdrLine === 'User-Agent: paymos-concretecms/1.0.0') {
+    if ($hdrLine === 'User-Agent: paymos-concretecms/1.0.1') {
         $hasUa = true;
     }
 }
 assertTrue($hasAuth, 'createInvoice sends canonical HMAC-SHA256 Authorization header');
 assertTrue($hasTs, 'createInvoice sends X-Request-Timestamp header');
-assertTrue($hasUa, 'createInvoice sends User-Agent paymos-concretecms/1.0.0');
+assertTrue($hasUa, 'createInvoice sends User-Agent paymos-concretecms/1.0.1');
 
 $sentJson = json_decode((string) $captured['b'], true);
 assertTrue(
@@ -599,20 +683,23 @@ $makeCheckoutHandler = function (callable $transport, ?string $secretOverride = 
     );
 };
 
-// Non-POST -> 405 + Allow: POST + nosniff (Audit #5)
+// Non-POST -> 405 ProblemDetails + Allow: POST + nosniff (Audit #5)
 $apiCalls = 0;
 $h405 = $makeCheckoutHandler(function () use (&$apiCalls): array {
     $apiCalls++;
     return ['status' => 201, 'body' => '{}'];
 });
 $r405 = $h405->handle('GET', []);
-assertTrue(
-    $r405['status'] === 405
-    && ($r405['headers']['Allow'] ?? null) === 'POST'
-    && $r405['headers']['X-Content-Type-Options'] === 'nosniff'
-    && $apiCalls === 0,
-    'CheckoutHandler rejects GET with 405, Allow: POST, and nosniff'
+assertProblemArray(
+    $r405,
+    405,
+    'Method Not Allowed',
+    'method_not_allowed',
+    'CheckoutHandler rejects GET with 405 RFC 9457 ProblemDetails, Allow: POST, and nosniff',
+    'Method not allowed.',
+    ['Allow' => 'POST']
 );
+assertTrue($apiCalls === 0, 'CheckoutHandler does not invoke API on 405 GET');
 
 // Empty / whitespace CSRF rejected BEFORE invoking CSRF validator (Audit #12)
 $csrfValidatorCalls = 0;
@@ -626,14 +713,13 @@ $hEmptyCsrf = new CheckoutHandler(
 );
 $rEmptyTok1 = $hEmptyCsrf->handle('POST', ['ccm_token' => '']);
 $rEmptyTok2 = $hEmptyCsrf->handle('POST', ['ccm_token' => '   ']);
-assertTrue(
-    $rEmptyTok1['status'] === 403 && $rEmptyTok2['status'] === 403 && $csrfValidatorCalls === 0,
-    'CheckoutHandler rejects empty/whitespace ccm_token with 403 BEFORE invoking CSRF validator'
-);
+assertProblemArray($rEmptyTok1, 403, 'Forbidden', 'invalid_csrf_token', 'CheckoutHandler rejects empty ccm_token with 403 ProblemDetails', 'Invalid security token.');
+assertProblemArray($rEmptyTok2, 403, 'Forbidden', 'invalid_csrf_token', 'CheckoutHandler rejects whitespace ccm_token with 403 ProblemDetails', 'Invalid security token.');
+assertTrue($csrfValidatorCalls === 0, 'CheckoutHandler rejects empty/whitespace ccm_token BEFORE invoking CSRF validator');
 
-// Invalid CSRF -> 403
+// Invalid CSRF -> 403 ProblemDetails
 $rCsrf = $makeCheckoutHandler(fn () => ['status' => 201, 'body' => '{}'], null, false)->handle('POST', ['ccm_token' => 'bad']);
-assertTrue($rCsrf['status'] === 403 && $rCsrf['headers']['X-Content-Type-Options'] === 'nosniff', 'CheckoutHandler rejects invalid CSRF with 403');
+assertProblemArray($rCsrf, 403, 'Forbidden', 'invalid_csrf_token', 'CheckoutHandler rejects invalid CSRF with 403 ProblemDetails', 'Invalid security token.');
 
 // Valid signed fiat checkout -> 303 redirect
 $capturedBody = null;
@@ -684,23 +770,101 @@ $basePost = [
     'description' => $fiatFields['description'],
     'paymos_sig' => $fiatSig,
 ];
-assertTrue($hTamper->handle('POST', array_merge($basePost, ['amount' => '0.01']))['status'] === 403 && $tamperCalls === 0, 'CheckoutHandler blocks tampered amount before API call');
-assertTrue($hTamper->handle('POST', array_merge($basePost, ['currency' => 'JPY']))['status'] === 403 && $tamperCalls === 0, 'CheckoutHandler blocks tampered currency before API call');
-assertTrue($hTamper->handle('POST', array_merge($basePost, ['order_id' => 'HIJACK']))['status'] === 403 && $tamperCalls === 0, 'CheckoutHandler blocks tampered order_id before API call');
-assertTrue($hTamper->handle('POST', array_merge($basePost, ['paymos_sig' => '']))['status'] === 403 && $tamperCalls === 0, 'CheckoutHandler blocks missing paymos_sig before API call');
-assertTrue($hTamper->handle('POST', array_merge($basePost, ['amount' => ['0.01']]))['status'] === 403 && $tamperCalls === 0, 'CheckoutHandler blocks array POST param before API call');
-assertTrue($hTamper->handle('POST', array_merge($basePost, ['order_id' => $badUtf8]))['status'] === 403 && $tamperCalls === 0, 'CheckoutHandler blocks invalid UTF-8 POST param with 403');
-assertTrue($makeCheckoutHandler(fn () => ['status' => 201, 'body' => '{}'], '')->handle('POST', $basePost)['status'] === 403, 'CheckoutHandler fails closed with 403 when api_secret empty');
+assertProblemArray($hTamper->handle('POST', array_merge($basePost, ['amount' => '0.01'])), 403, 'Forbidden', 'invalid_signature', 'CheckoutHandler blocks tampered amount with 403 ProblemDetails');
+assertProblemArray($hTamper->handle('POST', array_merge($basePost, ['currency' => 'JPY'])), 403, 'Forbidden', 'invalid_signature', 'CheckoutHandler blocks tampered currency with 403 ProblemDetails');
+assertProblemArray($hTamper->handle('POST', array_merge($basePost, ['order_id' => 'HIJACK'])), 403, 'Forbidden', 'invalid_signature', 'CheckoutHandler blocks tampered order_id with 403 ProblemDetails');
+assertProblemArray($hTamper->handle('POST', array_merge($basePost, ['paymos_sig' => ''])), 403, 'Forbidden', 'invalid_signature', 'CheckoutHandler blocks missing paymos_sig with 403 ProblemDetails');
+assertProblemArray($hTamper->handle('POST', array_merge($basePost, ['amount' => ['0.01']])), 403, 'Forbidden', 'invalid_signature', 'CheckoutHandler blocks array POST param with 403 ProblemDetails');
+assertProblemArray($hTamper->handle('POST', array_merge($basePost, ['order_id' => $badUtf8])), 403, 'Forbidden', 'invalid_signature', 'CheckoutHandler blocks invalid UTF-8 POST param with 403 ProblemDetails');
+assertTrue($tamperCalls === 0, 'CheckoutHandler never calls API on tampered/malformed signature requests');
+assertProblemArray($makeCheckoutHandler(fn () => ['status' => 201, 'body' => '{}'], '')->handle('POST', $basePost), 403, 'Forbidden', 'invalid_signature', 'CheckoutHandler fails closed with 403 ProblemDetails when api_secret empty');
 
-// Invalid & non-string payment_url from API -> 502 (Audit #12)
+// Signed invalid amount / unsupported currency / unsupported network -> 400 ProblemDetails
+$badAmountFields = ['amount' => '-5.00', 'currency' => 'USD', 'order_id' => 'BAD-AMT', 'network' => '', 'description' => ''];
+$badAmountRes = $hTamper->handle('POST', array_merge($badAmountFields, [
+    'ccm_token' => 'valid-csrf',
+    'paymos_sig' => CheckoutSigner::sign($badAmountFields, $checkoutSecret),
+]));
+assertProblemArray($badAmountRes, 400, 'Bad Request', 'invalid_amount', 'CheckoutHandler returns 400 ProblemDetails for invalid_amount', 'Invalid payment amount.');
+
+$badCurrFields = ['amount' => '10.00', 'currency' => 'BTC', 'order_id' => 'BAD-CUR', 'network' => '', 'description' => ''];
+$badCurrRes = $hTamper->handle('POST', array_merge($badCurrFields, [
+    'ccm_token' => 'valid-csrf',
+    'paymos_sig' => CheckoutSigner::sign($badCurrFields, $checkoutSecret),
+]));
+assertProblemArray($badCurrRes, 400, 'Bad Request', 'unsupported_currency', 'CheckoutHandler returns 400 ProblemDetails for unsupported_currency', 'Unsupported currency.');
+
+$badNetFields = ['amount' => '10.00', 'currency' => 'USDT', 'order_id' => 'BAD-NET', 'network' => 'DOGE', 'description' => ''];
+$badNetRes = $hTamper->handle('POST', array_merge($badNetFields, [
+    'ccm_token' => 'valid-csrf',
+    'paymos_sig' => CheckoutSigner::sign($badNetFields, $checkoutSecret),
+]));
+assertProblemArray($badNetRes, 400, 'Bad Request', 'unsupported_network', 'CheckoutHandler returns 400 ProblemDetails for unsupported_network', 'Unsupported network.');
+
+// Invalid & non-string payment_url from API -> 502 ProblemDetails (Audit #12)
 $hBadUrl = $makeCheckoutHandler(fn () => ['status' => 201, 'body' => '{"invoice_id":"inv_h","payment_url":"http://pay.paymos.io/i/inv_h"}']);
-assertTrue($hBadUrl->handle('POST', $basePost)['status'] === 502, 'CheckoutHandler rejects non-HTTPS payment_url with 502');
+assertProblemArray($hBadUrl->handle('POST', $basePost), 502, 'Bad Gateway', 'invalid_payment_url', 'CheckoutHandler rejects non-HTTPS payment_url with 502 ProblemDetails', 'Invalid payment URL received.');
 
 $hArrUrl = $makeCheckoutHandler(fn () => ['status' => 201, 'body' => '{"invoice_id":"inv_a","payment_url":["https://pay.paymos.io/i/inv_a"]}']);
-assertTrue($hArrUrl->handle('POST', $basePost)['status'] === 502, 'CheckoutHandler rejects array payment_url cleanly with 502 (no Array to string conversion)');
+assertProblemArray($hArrUrl->handle('POST', $basePost), 502, 'Bad Gateway', 'invalid_payment_url', 'CheckoutHandler rejects array payment_url cleanly with 502 ProblemDetails');
 
 $hIntUrl = $makeCheckoutHandler(fn () => ['status' => 201, 'body' => '{"invoice_id":"inv_i","payment_url":12345}']);
-assertTrue($hIntUrl->handle('POST', $basePost)['status'] === 502, 'CheckoutHandler rejects non-string integer payment_url cleanly with 502');
+assertProblemArray($hIntUrl->handle('POST', $basePost), 502, 'Bad Gateway', 'invalid_payment_url', 'CheckoutHandler rejects non-string integer payment_url cleanly with 502 ProblemDetails');
+
+// Caught exception with sensitive canary secrets & stack trace NEVER leaks over HTTP and redacts logs
+$checkoutLogs = [];
+$canaryExceptionMsg = "Upstream failure auth=HMAC-SHA256 pk_live_abc:rawSig123== secret=sk_live_secret_canary configured={$checkoutSecret} wh=whsec_canary_999\r\nStack trace: /var/www/app/secret.php:42";
+$hLeak = new CheckoutHandler(
+    fn (): PaymosClient => new PaymosClient('pk_test_conc', $checkoutSecret, 'prj_conc', 15, static function () use ($canaryExceptionMsg): array {
+        throw new RuntimeException($canaryExceptionMsg);
+    }),
+    $checkoutSecret,
+    fn (string $action, string $tok): bool => $action === 'paymos_checkout' && $tok === 'valid-csrf',
+    function (string $level, string $msg) use (&$checkoutLogs): void {
+        $checkoutLogs[] = [$level, $msg];
+    }
+);
+$rLeak = $hLeak->handle('POST', $basePost);
+assertProblemArray(
+    $rLeak,
+    400,
+    'Bad Request',
+    'invoice_creation_failed',
+    'CheckoutHandler returns 400 ProblemDetails with static detail on caught exception',
+    'Could not create Paymos invoice.'
+);
+$leakEncoded = (string) json_encode($rLeak['body'], JSON_UNESCAPED_SLASHES);
+assertTrue(
+    !str_contains($leakEncoded, 'sk_live_secret_canary')
+    && !str_contains($leakEncoded, $checkoutSecret)
+    && !str_contains($leakEncoded, 'whsec_canary_999')
+    && !str_contains($leakEncoded, 'rawSig123')
+    && !str_contains($leakEncoded, 'Stack trace')
+    && !str_contains($leakEncoded, '/var/www/app/secret.php'),
+    'CheckoutHandler HTTP error body NEVER leaks caught exception message, secrets, or internal paths'
+);
+assertTrue(
+    count($checkoutLogs) === 1
+    && $checkoutLogs[0][0] === 'error'
+    && str_contains($checkoutLogs[0][1], '[REDACTED]')
+    && !str_contains($checkoutLogs[0][1], 'sk_live_secret_canary')
+    && !str_contains($checkoutLogs[0][1], $checkoutSecret)
+    && !str_contains($checkoutLogs[0][1], 'whsec_canary_999')
+    && !str_contains($checkoutLogs[0][1], 'rawSig123')
+    && !str_contains($checkoutLogs[0][1], "\r")
+    && !str_contains($checkoutLogs[0][1], "\n"),
+    'CheckoutHandler logs sanitized and redacted error server-side without secrets or CR/LF injection'
+);
+
+// Direct unit check on ProblemDetails::redactForLog truncation & secret redaction
+$longSecretMsg = str_repeat('A', 600) . ' sk_test_tail_secret';
+$redactedLong = ProblemDetails::redactForLog($longSecretMsg, ['custom_secret_xyz']);
+assertTrue(
+    strlen($redactedLong) <= 503
+    && str_ends_with($redactedLong, '...')
+    && !str_contains($redactedLong, 'sk_test_tail_secret'),
+    'ProblemDetails::redactForLog truncates oversized messages safely'
+);
 
 // String '0' order_id & description preserved cleanly
 $zeroFields = ['amount' => '10.00', 'currency' => 'USD', 'order_id' => '0', 'network' => '', 'description' => '0'];
@@ -746,53 +910,63 @@ $whHandler = new WebhookHandler(
 );
 
 $wh405 = $whHandler->handle('GET', $vecBody, $vecHdr, 1700000000);
-assertTrue(
-    $wh405['status'] === 405
-    && ($wh405['headers']['Allow'] ?? null) === 'POST'
-    && $wh405['headers']['X-Content-Type-Options'] === 'nosniff'
-    && $dispatchedEvents === [],
-    'WebhookHandler rejects GET with 405, Allow: POST, and nosniff'
+assertProblemArray(
+    $wh405,
+    405,
+    'Method Not Allowed',
+    'method_not_allowed',
+    'WebhookHandler rejects GET with 405 RFC 9457 ProblemDetails, Allow: POST, and nosniff',
+    'Method not allowed.',
+    ['Allow' => 'POST']
 );
+assertTrue($dispatchedEvents === [], 'WebhookHandler dispatches 0 events on 405');
 
 $oversized = str_repeat('a', WebhookHandler::MAX_BODY_BYTES + 1);
 $wh413 = $whHandler->handle('POST', $oversized, $vecHdr, 1700000000);
-assertTrue($wh413['status'] === 413 && $wh413['headers']['X-Content-Type-Options'] === 'nosniff' && $dispatchedEvents === [], 'WebhookHandler rejects >1 MiB payload with 413');
+assertProblemArray($wh413, 413, 'Payload Too Large', 'payload_too_large', 'WebhookHandler rejects >1 MiB payload with 413 ProblemDetails', 'Payload too large.');
+assertTrue($dispatchedEvents === [], 'WebhookHandler dispatches 0 events on 413');
 
 $wh401 = $whHandler->handle('POST', $vecBody, 't=1700000000,v1=' . str_repeat('0', 64), 1700000000);
-assertTrue($wh401['status'] === 401 && $wh401['headers']['X-Content-Type-Options'] === 'nosniff' && $dispatchedEvents === [], 'WebhookHandler rejects invalid signature with 401');
+assertProblemArray($wh401, 401, 'Unauthorized', 'invalid_signature', 'WebhookHandler rejects invalid signature with 401 ProblemDetails', 'Invalid webhook signature.');
+assertTrue($dispatchedEvents === [], 'WebhookHandler dispatches 0 events on 401');
 
-// Audit #2: Valid HMAC + malformed JSON returns 400 (NOT 401) and dispatches 0 events
+// Audit #2: Valid HMAC + malformed JSON returns 400 ProblemDetails (NOT 401) and dispatches 0 events
 $malformedJson = '{"event_id":"evt_bad",';
 $malformedSig = 't=1700000000,v1=' . hash_hmac('sha256', '1700000000.' . $malformedJson, 'whsec_test_secret');
 $wh400 = $whHandler->handle('POST', $malformedJson, $malformedSig, 1700000000);
-assertTrue(
-    $wh400['status'] === 400
-    && ($wh400['body']['error'] ?? '') === 'Invalid webhook JSON payload'
-    && $wh400['headers']['X-Content-Type-Options'] === 'nosniff'
-    && $dispatchedEvents === [],
-    'WebhookHandler returns 400 (not 401) on valid HMAC with malformed JSON and dispatches 0 events'
+assertProblemArray(
+    $wh400,
+    400,
+    'Bad Request',
+    'invalid_payload',
+    'WebhookHandler returns 400 ProblemDetails (not 401) on valid HMAC with malformed JSON',
+    'Invalid webhook JSON payload.'
 );
+assertTrue($dispatchedEvents === [], 'WebhookHandler dispatches 0 events on 400 malformed JSON');
 
 $scalarJson = '42';
 $scalarSig = 't=1700000000,v1=' . hash_hmac('sha256', '1700000000.' . $scalarJson, 'whsec_test_secret');
 $wh400Scalar = $whHandler->handle('POST', $scalarJson, $scalarSig, 1700000000);
-assertTrue($wh400Scalar['status'] === 400 && $dispatchedEvents === [], 'WebhookHandler returns 400 on valid HMAC with non-object JSON scalar');
+assertProblemArray($wh400Scalar, 400, 'Bad Request', 'invalid_payload', 'WebhookHandler returns 400 ProblemDetails on valid HMAC with non-object JSON scalar');
+assertTrue($dispatchedEvents === [], 'WebhookHandler dispatches 0 events on 400 scalar JSON');
 
 $whEmptySec = (new WebhookHandler('', function () use (&$dispatchedEvents): void {
     $dispatchedEvents[] = ['name' => 'unexpected', 'data' => []];
 }))->handle('POST', $vecBody, $vecHdr, 1700000000);
-assertTrue($whEmptySec['status'] === 401 && $dispatchedEvents === [], 'WebhookHandler fails closed with 401 when webhook_secret empty');
+assertProblemArray($whEmptySec, 401, 'Unauthorized', 'invalid_signature', 'WebhookHandler fails closed with 401 ProblemDetails when webhook_secret empty');
+assertTrue($dispatchedEvents === [], 'WebhookHandler dispatches 0 events when webhook_secret empty');
 
 $wh200 = $whHandler->handle('POST', $vecBody, $vecHdr, 1700000000);
 assertTrue(
     $wh200['status'] === 200
     && ($wh200['body']['received'] ?? false) === true
+    && ($wh200['headers']['Content-Type'] ?? null) === 'application/json'
     && $wh200['headers']['X-Content-Type-Options'] === 'nosniff'
     && count($dispatchedEvents) === 1
     && $dispatchedEvents[0]['name'] === 'on_paymos_webhook_verified'
     && $dispatchedEvents[0]['data']['event_type'] === 'invoice.paid'
     && $dispatchedEvents[0]['data']['event_id'] === 'evt_123',
-    'WebhookHandler verifies dual-v1 webhook, dispatches on_paymos_webhook_verified, returns 200 + nosniff'
+    'WebhookHandler verifies dual-v1 webhook, dispatches on_paymos_webhook_verified, returns 200 application/json + nosniff'
 );
 
 // Round-3 Polish #2: Non-scalar event_id / event_type never trigger Array to string conversion
@@ -856,11 +1030,47 @@ assertTrue(
 );
 
 $checkoutCtrl405 = (new TestableCheckoutController($app, new Request('GET'), fn () => ['status' => 201, 'body' => '{}']))->create();
+assertProblemJsonResponse(
+    $checkoutCtrl405,
+    405,
+    'Method Not Allowed',
+    'method_not_allowed',
+    'CheckoutController::create returns 405 RFC 9457 ProblemDetails JsonResponse with Allow: POST on GET',
+    'Method not allowed.',
+    ['Allow' => 'POST']
+);
+
+$checkoutCtrl403Csrf = (new TestableCheckoutController($app, new Request('POST', ['ccm_token' => 'wrong']), fn () => ['status' => 201, 'body' => '{}']))->create();
+assertProblemJsonResponse(
+    $checkoutCtrl403Csrf,
+    403,
+    'Forbidden',
+    'invalid_csrf_token',
+    'CheckoutController::create returns 403 RFC 9457 ProblemDetails on invalid CSRF token',
+    'Invalid security token.'
+);
+
+$loggerBeforeLeak = count($logger->entries);
+$checkoutCtrlLeak = (new TestableCheckoutController($app, $ctrlReq, static function () use ($checkoutSecret): array {
+    throw new RuntimeException("DB fail sk_live_secret_canary {$checkoutSecret} /internal/stack.php:77");
+}))->create();
+assertProblemJsonResponse(
+    $checkoutCtrlLeak,
+    400,
+    'Bad Request',
+    'invoice_creation_failed',
+    'CheckoutController::create returns 400 RFC 9457 ProblemDetails on caught exception without leaking exception text',
+    'Could not create Paymos invoice.'
+);
 assertTrue(
-    $checkoutCtrl405 instanceof JsonResponse
-    && $checkoutCtrl405->getStatusCode() === 405
-    && $checkoutCtrl405->headers->get('Allow') === 'POST',
-    'CheckoutController::create returns 405 with Allow: POST on GET'
+    !str_contains($checkoutCtrlLeak->getContent(), 'sk_live_secret_canary')
+    && !str_contains($checkoutCtrlLeak->getContent(), $checkoutSecret)
+    && !str_contains($checkoutCtrlLeak->getContent(), '/internal/stack.php')
+    && count($logger->entries) === $loggerBeforeLeak + 1
+    && str_contains($logger->entries[$loggerBeforeLeak], '[REDACTED]')
+    && !str_contains($logger->entries[$loggerBeforeLeak], 'sk_live_secret_canary')
+    && !str_contains($logger->entries[$loggerBeforeLeak], $checkoutSecret),
+    'CheckoutController::create never leaks secrets in HTTP response and redacts server log entry'
 );
 
 $nowTs = time();
@@ -871,30 +1081,63 @@ $whCtrlResp = $whCtrl->handle();
 assertTrue(
     $whCtrlResp instanceof JsonResponse
     && $whCtrlResp->getStatusCode() === 200
+    && $whCtrlResp->headers->get('Content-Type') === 'application/json'
     && $whCtrlResp->headers->get('X-Content-Type-Options') === 'nosniff'
+    && $whCtrlResp->headers->get('Cache-Control') === 'no-store'
+    && json_decode($whCtrlResp->getContent(), true) === ['received' => true]
     && count($dispatcher->dispatched) === 1
     && $dispatcher->dispatched[0]['name'] === 'on_paymos_webhook_verified'
     && $dispatcher->dispatched[0]['event']->getArgument('event_id') === 'evt_ctrl_1',
-    'WebhookController::handle dispatches GenericEvent via EventDispatcherInterface and returns 200 JSON'
+    'WebhookController::handle dispatches GenericEvent via EventDispatcherInterface and returns 200 application/json'
 );
 
 $whCtrl405 = (new WebhookController($app, new Request('GET')))->handle();
-assertTrue(
-    $whCtrl405->getStatusCode() === 405 && $whCtrl405->headers->get('Allow') === 'POST',
-    'WebhookController::handle returns 405 with Allow: POST on GET'
+assertProblemJsonResponse(
+    $whCtrl405,
+    405,
+    'Method Not Allowed',
+    'method_not_allowed',
+    'WebhookController::handle returns 405 RFC 9457 ProblemDetails with Allow: POST on GET',
+    'Method not allowed.',
+    ['Allow' => 'POST']
 );
 
-// Audit #2 via controller: valid HMAC + malformed JSON -> 400
+$whCtrl401 = (new WebhookController($app, new Request('POST', [], ['X-Webhook-Signature' => 't=' . $nowTs . ',v1=' . str_repeat('0', 64)], $liveWhBody)))->handle();
+assertProblemJsonResponse(
+    $whCtrl401,
+    401,
+    'Unauthorized',
+    'invalid_signature',
+    'WebhookController::handle returns 401 RFC 9457 ProblemDetails on invalid signature',
+    'Invalid webhook signature.'
+);
+
+// Audit #2 via controller: valid HMAC + malformed JSON -> 400 ProblemDetails
 $badJsonCtrlBody = '{malformed';
 $badJsonCtrlSig = 't=' . $nowTs . ',v1=' . hash_hmac('sha256', $nowTs . '.' . $badJsonCtrlBody, 'whsec_ctrl_secret');
 $whCtrl400 = (new WebhookController($app, new Request('POST', [], ['X-Webhook-Signature' => $badJsonCtrlSig], $badJsonCtrlBody)))->handle();
-assertTrue($whCtrl400->getStatusCode() === 400 && count($dispatcher->dispatched) === 1, 'WebhookController::handle returns 400 on valid HMAC + malformed JSON');
+assertProblemJsonResponse(
+    $whCtrl400,
+    400,
+    'Bad Request',
+    'invalid_payload',
+    'WebhookController::handle returns 400 RFC 9457 ProblemDetails on valid HMAC + malformed JSON',
+    'Invalid webhook JSON payload.'
+);
+assertTrue(count($dispatcher->dispatched) === 1, 'WebhookController::handle dispatches 0 additional events on 400');
 
 $whCtrlBig = new WebhookController($app, new Request('POST', [], ['Content-Length' => (string) (WebhookHandler::MAX_BODY_BYTES + 10)], ''));
 $whCtrlBigResp = $whCtrlBig->handle();
-assertTrue($whCtrlBigResp->getStatusCode() === 413, 'WebhookController::handle enforces early 413 on oversized Content-Length');
+assertProblemJsonResponse(
+    $whCtrlBigResp,
+    413,
+    'Payload Too Large',
+    'payload_too_large',
+    'WebhookController::handle enforces early 413 RFC 9457 ProblemDetails on oversized Content-Length',
+    'Payload too large.'
+);
 
-// Audit #3: Chunked/no-Content-Length >1 MiB stream aborts read at MAX_BODY_BYTES + 1 and returns 413
+// Audit #3: Chunked/no-Content-Length >1 MiB stream aborts read at MAX_BODY_BYTES + 1 and returns 413 ProblemDetails
 $chunkedStream = fopen('php://memory', 'r+b');
 assert($chunkedStream !== false);
 $twoMiB = str_repeat('X', 2 * 1024 * 1024);
@@ -904,11 +1147,18 @@ $whCtrlChunked = new WebhookController($app, new Request('POST', [], ['X-Webhook
 $whCtrlChunkedResp = $whCtrlChunked->handle();
 $bytesConsumed = ftell($chunkedStream);
 fclose($chunkedStream);
+assertProblemJsonResponse(
+    $whCtrlChunkedResp,
+    413,
+    'Payload Too Large',
+    'payload_too_large',
+    'WebhookController::readRawBody caps chunked stream and returns 413 RFC 9457 ProblemDetails',
+    'Payload too large.'
+);
 assertTrue(
-    $whCtrlChunkedResp->getStatusCode() === 413
-    && $bytesConsumed === WebhookHandler::MAX_BODY_BYTES + 1
+    $bytesConsumed === WebhookHandler::MAX_BODY_BYTES + 1
     && count($dispatcher->dispatched) === 1,
-    'WebhookController::readRawBody caps stream reads at MAX_BODY_BYTES + 1 (1,048,577 bytes) on chunked/missing Content-Length and returns 413'
+    'WebhookController::readRawBody caps stream reads at MAX_BODY_BYTES + 1 (1,048,577 bytes)'
 );
 
 // ---------------------------------------------------------------------------
@@ -1203,7 +1453,7 @@ $pkgCtrl = new PackageController($pkgApp);
 assertTrue(
     $pkgCtrl->getPackageHandle() === 'paymos_payments'
     && $pkgCtrl->getApplicationVersionRequired() === '9.0.0'
-    && $pkgCtrl->getPackageVersion() === '1.0.0'
+    && $pkgCtrl->getPackageVersion() === '1.0.1'
     && $pkgCtrl->getPackageAutoloaderRegistries() === ['src/Paymos' => '\Paymos\ConcreteCms']
     && $pkgCtrl->getPackageName() === 'Paymos Crypto Payments'
     && str_contains($pkgCtrl->getPackageDescription(), 'XAUT')

@@ -85,6 +85,7 @@ jobs:
                   "paymos_payments/blocks/paymos_payment_button/db.xml",
                   "paymos_payments/blocks/paymos_payment_button/icon.png",
                   "paymos_payments/src/Paymos/PaymosClient.php",
+                  "paymos_payments/src/Paymos/ProblemDetails.php",
                   "paymos_payments/controllers/single_page/dashboard/system/paymos/settings.php",
                   "paymos_payments/single_pages/dashboard/system/paymos/settings.php",
               ] as $required) {

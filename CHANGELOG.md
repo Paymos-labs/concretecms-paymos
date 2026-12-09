@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 - 2026-12-09
+
+### Changed
+- Standardized all HTTP error responses from `/paymos/checkout` and `/paymos/webhook` on Paymos's canonical RFC 9457 `ProblemDetails` format (`Content-Type: application/problem+json; charset=utf-8` with `type`, `title`, `status`, `detail`, and `code` fields; removed legacy `{"error": ...}` envelopes).
+- Sanitized and redacted server-side checkout error logs so API/webhook secrets and control characters are never written to logs, while guaranteeing static safe `detail` strings over HTTP with zero exception-message leakage.
+- Bumped package version and `User-Agent` to `paymos-concretecms/1.0.1`.
+
 ## 1.0.0 - 2026-12-09
 
 ### Added

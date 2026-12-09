@@ -10,7 +10,7 @@ Accept 4 stablecoins (**USDT, USDC, USD1, DAI**) and **gold-backed XAUT** across
 - **Paymos Payment Button Block (`paymos_payment_button`)**: Drop a payment button onto any Concrete CMS page. Every button is protected by both a Concrete CMS CSRF token (`paymos_checkout`) and a server-side HMAC-SHA256 signature (`paymos_sig`) over `amount`, `currency`, `order_id`, `network`, and `description`, verified in constant time (`hash_equals`) before any API call. Block output caching is disabled (`$btCacheBlockOutput = false`) so each visitor receives a fresh CSRF token and unique signed order ID.
 - **Dashboard Settings Page (`/dashboard/system/paymos/settings`)**: Manage API credentials, webhook secret, default currency, and HTTP timeout from **Dashboard -> System & Settings -> Paymos -> Paymos Settings**. Existing secrets are preserved when blank password fields are submitted and are never echoed back into HTML.
 - **Hardened Input & Redirect Validation**: Enforces Paymos's canonical currency allowlist (5 crypto assets + 45 fiat currencies), 13 deposit networks, strict positive decimal amount validation (1-20 integer digits, 0-18 fractional digits), automatic omission of `network` on fiat invoices, strict UTF-8 and line-break validation, SSRF-hardened `base_url` validation, and `https://`-only `payment_url` redirects.
-- **Verified Webhook Endpoint (`POST /paymos/webhook`)**: Enforces POST-only (`405`), a 1 MiB body limit (`413`), and constant-time dual-`v1` `X-Webhook-Signature` verification with 300-second replay protection (`401` on invalid signature), then dispatches the Concrete CMS `on_paymos_webhook_verified` event.
+- **Verified Webhook Endpoint (`POST /paymos/webhook`)**: Enforces POST-only (`405`), a 1 MiB body limit (`413`), and constant-time dual-`v1` `X-Webhook-Signature` verification with 300-second replay protection (`401` on invalid signature), then dispatches the Concrete CMS `on_paymos_webhook_verified` event. All HTTP errors from `/paymos/checkout` and `/paymos/webhook` return canonical RFC 9457 `ProblemDetails` (`Content-Type: application/problem+json; charset=utf-8`) with stable `code` identifiers and static safe `detail` messages.
 
 ## Screenshots
 
@@ -105,10 +105,12 @@ php tests/run.php
 
 - [Paymos Website](https://paymos.io)
 - [Paymos API Overview](https://paymos.io/docs/overview)
+- [Paymos Error Codes (RFC 9457)](https://paymos.io/docs/errors/codes)
 - [Paymos Webhooks Guide](https://paymos.io/docs/webhooks)
 - [Paymos Server SDKs](https://paymos.io/docs/server-sdks)
 - [Paymos Pricing](https://paymos.io/pricing)
 - [Source Repository](https://github.com/Paymos-labs/concretecms-paymos)
+- Current Package Version: `1.0.1`
 - Support: `support@paymos.io`
 
 ## License
