@@ -44,6 +44,7 @@ class WebhookController extends Controller
         $rawBody = $this->readRawBody();
         $signatureHeader = (string) $this->request->headers->get('X-Webhook-Signature', '');
         $webhookSecret = (string) $config->get('paymos_payments.webhook_secret', '');
+        $apiKey = (string) $config->get('paymos_payments.api_key', '');
 
         $handler = new WebhookHandler(
             $webhookSecret,
@@ -51,7 +52,9 @@ class WebhookController extends Controller
                 $event = new GenericEvent($eventData['payload'] ?? null, $eventData);
                 $dispatcher->dispatch($event, $eventName);
             },
-            $logger
+            $logger,
+            WebhookVerifier::DEFAULT_TOLERANCE_SECONDS,
+            $apiKey
         );
 
         $result = $handler->handle($method, $rawBody, $signatureHeader);

@@ -22,6 +22,11 @@ final class PaymosClient
 
     public const DEFAULT_BASE_URL = 'https://api.paymos.io';
 
+    public const ALLOWED_CHECKOUT_HOSTS = [
+        'checkout.paymos.io',
+        'pay.paymos.io',
+    ];
+
     public const USER_AGENT = 'paymos-concretecms/' . self::PLUGIN_VERSION;
 
     /**
@@ -309,6 +314,38 @@ final class PaymosClient
         }
 
         return filter_var($url, FILTER_VALIDATE_URL) !== false;
+    }
+
+    /**
+     * Validate that a hosted checkout payment_url uses strictly https://, targets an
+     * allowlisted Paymos checkout host (checkout.paymos.io or pay.paymos.io), has no
+     * userinfo, no non-443 port, no backslashes, and no control characters or whitespace.
+     */
+    public static function isAllowedPaymentUrl(string $url): bool
+    {
+        if (!self::isValidHttpsUrl($url) || str_contains($url, '\\')) {
+            return false;
+        }
+
+        if (preg_match('/\Ahttps:\/\/([A-Za-z0-9.-]+)(?::(443))?(?:\/|\?|#|\z)/i', $url, $matches) !== 1) {
+            return false;
+        }
+
+        $parsed = parse_url($url);
+        if (!is_array($parsed) || isset($parsed['user']) || isset($parsed['pass'])) {
+            return false;
+        }
+        if (isset($parsed['port']) && (int) $parsed['port'] !== 443) {
+            return false;
+        }
+
+        $host = strtolower($matches[1]);
+        $parsedHost = strtolower((string) ($parsed['host'] ?? ''));
+        if ($host !== $parsedHost) {
+            return false;
+        }
+
+        return in_array($host, self::ALLOWED_CHECKOUT_HOSTS, true);
     }
 
     /**

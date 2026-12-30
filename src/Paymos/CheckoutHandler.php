@@ -132,7 +132,7 @@ final class CheckoutHandler
             $client = ($this->clientFactory)();
             $invoice = $client->createInvoice($invoiceParams);
             $paymentUrlRaw = $invoice['payment_url'] ?? $invoice['paymentUrl'] ?? '';
-            if (!is_string($paymentUrlRaw) || !PaymosClient::isValidHttpsUrl($paymentUrlRaw)) {
+            if (!is_string($paymentUrlRaw) || !PaymosClient::isAllowedPaymentUrl($paymentUrlRaw)) {
                 $this->log('error', 'Paymos checkout rejected invalid payment_url from API.');
                 return $this->problemResponse(502, 'invalid_payment_url', 'Invalid payment URL received.');
             }

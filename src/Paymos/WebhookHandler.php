@@ -22,6 +22,8 @@ final class WebhookHandler
 
     private string $webhookSecret;
 
+    private string $apiKey;
+
     /** @var callable(string, array<string, mixed>): void */
     private $eventDispatcher;
 
@@ -38,12 +40,14 @@ final class WebhookHandler
         string $webhookSecret,
         callable $eventDispatcher,
         ?callable $logger = null,
-        int $toleranceSeconds = WebhookVerifier::DEFAULT_TOLERANCE_SECONDS
+        int $toleranceSeconds = WebhookVerifier::DEFAULT_TOLERANCE_SECONDS,
+        string $apiKey = ''
     ) {
         $this->webhookSecret = $webhookSecret;
         $this->eventDispatcher = $eventDispatcher;
         $this->logger = $logger;
         $this->toleranceSeconds = $toleranceSeconds;
+        $this->apiKey = $apiKey;
     }
 
     /**
@@ -66,9 +70,24 @@ final class WebhookHandler
         }
 
         $payload = json_decode($rawBody, true);
-        if (json_last_error() !== JSON_ERROR_NONE || !is_array($payload)) {
+        if (
+            json_last_error() !== JSON_ERROR_NONE
+            || !is_array($payload)
+            || ($payload !== [] && array_keys($payload) === range(0, count($payload) - 1))
+        ) {
             $this->log('warning', 'Paymos webhook rejected: invalid JSON payload.');
             return $this->problemResponse(400, 'invalid_payload', 'Invalid webhook JSON payload.');
+        }
+
+        try {
+            WebhookVerifier::assertEnvironmentParity($payload, $this->webhookSecret, $this->apiKey);
+        } catch (\RuntimeException) {
+            $this->log('warning', 'Paymos webhook rejected: environment mismatch.');
+            return $this->problemResponse(
+                403,
+                'environment_mismatch',
+                'Webhook environment does not match configured Paymos credentials.'
+            );
         }
 
         $rawEventType = $payload['event_type'] ?? $payload['eventType'] ?? '';

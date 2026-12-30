@@ -1,7 +1,0 @@
-*.zip
-/build/
-/dist/
-/vendor/
-.DS_Store
-Thumbs.db
-.phpunit.result.cache
